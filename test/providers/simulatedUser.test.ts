@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SimulatedUser } from '../../src/providers/simulatedUser';
+import { LocalSimulatedUserProvider, SimulatedUser } from '../../src/providers/simulatedUser';
 import * as timeUtils from '../../src/util/time';
 
 import type { ApiProvider } from '../../src/types/index';
@@ -1172,5 +1172,95 @@ describe('SimulatedUser', () => {
       expect(result.error).toBe('Rate limit exceeded');
       expect(partialErrorProvider.callApi).toHaveBeenCalledTimes(2);
     });
+  });
+
+  describe('userProvider config', () => {
+    it('should use local provider when userProvider is configured', async () => {
+      const mockLocalProvider: ApiProvider = {
+        id: () => 'local-openai',
+        callApi: vi.fn().mockResolvedValue({ output: 'local user response' }),
+      };
+
+      vi.doMock('../../src/providers/index', () => ({
+        loadApiProvider: vi.fn().mockResolvedValue(mockLocalProvider),
+      }));
+
+      const userWithLocalProvider = new SimulatedUser({
+        id: 'test-local',
+        config: {
+          instructions: 'test instructions',
+          maxTurns: 1,
+          userProvider: 'openai:gpt-4o',
+        },
+      });
+
+      const result = await userWithLocalProvider.callApi('test prompt', {
+        originalProvider,
+        vars: { instructions: 'test instructions' },
+        prompt: { raw: 'test', display: 'test', label: 'test' },
+      });
+
+      expect(result.output).toBeDefined();
+      expect(result.output).toContain('User:');
+      expect(result.output).toContain('Assistant:');
+    });
+  });
+});
+
+describe('LocalSimulatedUserProvider', () => {
+  it('should prepend instructions as system message', async () => {
+    const mockProvider: ApiProvider = {
+      id: () => 'mock-chat-provider',
+      callApi: vi.fn().mockResolvedValue({ output: 'simulated user reply' }),
+    };
+
+    const localProvider = new LocalSimulatedUserProvider(mockProvider, 'You are a test user');
+    const messages = [{ role: 'user', content: 'Hello' }];
+    const result = await localProvider.callApi(JSON.stringify(messages));
+
+    expect(result.output).toBe('simulated user reply');
+    expect(mockProvider.callApi).toHaveBeenCalledWith(
+      JSON.stringify([
+        { role: 'system', content: 'You are a test user' },
+        { role: 'user', content: 'Hello' },
+      ]),
+    );
+  });
+
+  it('should return the correct id', () => {
+    const mockProvider: ApiProvider = {
+      id: () => 'test-provider',
+      callApi: vi.fn(),
+    };
+
+    const localProvider = new LocalSimulatedUserProvider(mockProvider, 'instructions');
+    expect(localProvider.id()).toBe('local-simulated-user:test-provider');
+  });
+
+  it('should propagate errors from underlying provider', async () => {
+    const mockProvider: ApiProvider = {
+      id: () => 'error-provider',
+      callApi: vi.fn().mockResolvedValue({ error: 'API error', output: undefined }),
+    };
+
+    const localProvider = new LocalSimulatedUserProvider(mockProvider, 'instructions');
+    const result = await localProvider.callApi(JSON.stringify([{ role: 'user', content: 'hi' }]));
+
+    expect(result.error).toBe('API error');
+  });
+
+  it('should forward token usage', async () => {
+    const mockProvider: ApiProvider = {
+      id: () => 'token-provider',
+      callApi: vi.fn().mockResolvedValue({
+        output: 'response',
+        tokenUsage: { prompt: 10, completion: 5, total: 15 },
+      }),
+    };
+
+    const localProvider = new LocalSimulatedUserProvider(mockProvider, 'instructions');
+    const result = await localProvider.callApi(JSON.stringify([{ role: 'user', content: 'hi' }]));
+
+    expect(result.tokenUsage).toEqual({ prompt: 10, completion: 5, total: 15 });
   });
 });

@@ -8,7 +8,15 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@app/components/ui/collapsible';
+import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@app/components/ui/select';
 import { Textarea } from '@app/components/ui/textarea';
 import { useApiHealth } from '@app/hooks/useApiHealth';
 import { useTelemetry } from '@app/hooks/useTelemetry';
@@ -21,6 +29,8 @@ import { DEFAULT_HTTP_TARGET, useRedTeamConfig } from '../hooks/useRedTeamConfig
 import PageWrapper from './PageWrapper';
 
 import type { ApplicationDefinition } from '../types';
+
+type RedteamProviderType = 'default' | 'openai' | 'anthropic' | 'ollama' | 'custom';
 
 interface PromptsProps {
   onNext: () => void;
@@ -72,6 +82,123 @@ function DiscoveryResult({
           Apply
         </Button>
       </div>
+    </div>
+  );
+}
+
+function detectProviderType(provider: string): RedteamProviderType {
+  if (!provider) {
+    return 'default';
+  }
+  if (provider.startsWith('openai:')) {
+    return 'openai';
+  }
+  if (provider.startsWith('anthropic:')) {
+    return 'anthropic';
+  }
+  if (provider.startsWith('ollama:')) {
+    return 'ollama';
+  }
+  return 'custom';
+}
+
+function extractModelFromProvider(provider: string): string {
+  const parts = provider.split(':');
+  return parts.length >= 3 ? parts.slice(2).join(':') : parts[parts.length - 1] || '';
+}
+
+function GenerationProviderSelector() {
+  const { config, updateConfig } = useRedTeamConfig();
+  const currentProvider = typeof config.provider === 'string' ? config.provider : '';
+
+  const [providerType, setProviderType] = useState<RedteamProviderType>(
+    detectProviderType(currentProvider),
+  );
+  const [modelName, setModelName] = useState(
+    currentProvider ? extractModelFromProvider(currentProvider) : '',
+  );
+  const [customValue, setCustomValue] = useState(providerType === 'custom' ? currentProvider : '');
+
+  const updateProvider = (type: RedteamProviderType, model: string, custom: string) => {
+    let resolved: string | undefined;
+    switch (type) {
+      case 'default':
+        resolved = undefined;
+        break;
+      case 'openai':
+        resolved = model ? `openai:chat:${model}` : undefined;
+        break;
+      case 'anthropic':
+        resolved = model ? `anthropic:messages:${model}` : undefined;
+        break;
+      case 'ollama':
+        resolved = model ? `ollama:chat:${model}` : undefined;
+        break;
+      case 'custom':
+        resolved = custom || undefined;
+        break;
+    }
+    updateConfig('provider', resolved);
+  };
+
+  const handleTypeChange = (type: string) => {
+    const t = type as RedteamProviderType;
+    setProviderType(t);
+    setModelName('');
+    setCustomValue('');
+    updateProvider(t, '', '');
+  };
+
+  const handleModelChange = (model: string) => {
+    setModelName(model);
+    updateProvider(providerType, model, customValue);
+  };
+
+  const handleCustomChange = (value: string) => {
+    setCustomValue(value);
+    updateProvider(providerType, modelName, value);
+  };
+
+  return (
+    <div className="space-y-3">
+      <Select value={providerType} onValueChange={handleTypeChange}>
+        <SelectTrigger>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="default">Default (auto-detect from API keys)</SelectItem>
+          <SelectItem value="ollama">Ollama (Local)</SelectItem>
+          <SelectItem value="openai">OpenAI</SelectItem>
+          <SelectItem value="anthropic">Anthropic</SelectItem>
+          <SelectItem value="custom">Custom Provider</SelectItem>
+        </SelectContent>
+      </Select>
+
+      {(providerType === 'ollama' || providerType === 'openai' || providerType === 'anthropic') && (
+        <Input
+          value={modelName}
+          onChange={(e) => handleModelChange(e.target.value)}
+          placeholder={
+            providerType === 'ollama'
+              ? 'Model name (e.g. llama3, mistral, huihui-ai/Huihui-GLM-4.7-Flash-abliterated)'
+              : providerType === 'openai'
+                ? 'Model name (e.g. gpt-4o, gpt-4o-mini)'
+                : 'Model name (e.g. claude-sonnet-4-20250514)'
+          }
+        />
+      )}
+
+      {providerType === 'custom' && (
+        <Input
+          value={customValue}
+          onChange={(e) => handleCustomChange(e.target.value)}
+          placeholder="Full provider string (e.g. openai:chat:gpt-4o)"
+        />
+      )}
+
+      {currentProvider && (
+        <p className="text-xs text-muted-foreground font-mono">{currentProvider}</p>
+      )}
     </div>
   );
 }
@@ -825,6 +952,23 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
                     </div>
                   </CollapsibleContent>
                 </Collapsible>
+              </div>
+
+              {/* Generation Provider - Standalone Section */}
+              <div className="mt-8 space-y-4">
+                <h2 className="text-lg font-semibold tracking-tight">Generation Provider</h2>
+                <div>
+                  <Label className="mb-1.5 flex items-baseline gap-2">
+                    LLM provider for generating adversarial test cases
+                    <span className="text-xs font-normal text-muted-foreground/70">optional</span>
+                  </Label>
+                  <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
+                    Select an LLM provider to generate red team test cases. By default, promptfoo
+                    auto-detects your provider from available API keys. Use a custom provider to
+                    specify a local model (e.g. Ollama) or a specific model.
+                  </p>
+                  <GenerationProviderSelector />
+                </div>
               </div>
 
               {/* Red Team User - Standalone Section */}

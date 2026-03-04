@@ -384,6 +384,25 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
         </Alert>
       )}
 
+      {/* Info banner when a custom generation provider is set */}
+      {config.provider && !isRemoteGenerationDisabled && (
+        <Alert variant="info" className="sticky top-0 z-10 -mx-3 mb-3 rounded-none shadow-sm">
+          <Info className="size-4" />
+          <AlertContent>
+            <AlertTitle>Custom Generation Provider Active</AlertTitle>
+            <AlertDescription>
+              You are using{' '}
+              <code>
+                {typeof config.provider === 'string' ? config.provider : 'custom provider'}
+              </code>{' '}
+              for test generation. Most plugins will use this provider locally. However, some
+              plugins marked with &quot;Remote generation required&quot; still need Promptfoo&apos;s
+              remote API and cannot use your custom provider.
+            </AlertDescription>
+          </AlertContent>
+        </Alert>
+      )}
+
       {/* Warning banner when all/most plugins are selected */}
       {hasSelectedMostPlugins && (
         <Alert variant="warning" className="sticky top-0 z-[9] -mx-3 mb-3 rounded-none shadow-sm">

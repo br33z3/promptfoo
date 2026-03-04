@@ -16,24 +16,60 @@ import type {
   TokenUsage,
 } from '../types/index';
 
+/**
+ * Wraps a standard chat-completion provider to behave as a simulated user.
+ * Prepends the instructions as a system message and forwards the flipped
+ * conversation history to the underlying provider.
+ */
+export class LocalSimulatedUserProvider implements ApiProvider {
+  private readonly provider: ApiProvider;
+  private readonly instructions: string;
+
+  constructor(provider: ApiProvider, instructions: string) {
+    this.provider = provider;
+    this.instructions = instructions;
+  }
+
+  id(): string {
+    return `local-simulated-user:${this.provider.id()}`;
+  }
+
+  async callApi(prompt: string): Promise<ProviderResponse> {
+    const messages = JSON.parse(prompt) as Array<{ role: string; content: string }>;
+    const fullMessages = [{ role: 'system', content: this.instructions }, ...messages];
+    const response = await this.provider.callApi(JSON.stringify(fullMessages));
+    return {
+      output: response.output,
+      tokenUsage: response.tokenUsage,
+      error: response.error,
+    };
+  }
+}
+
 export type Message = {
   role: 'user' | 'assistant' | 'system';
   content: string;
 };
 
+type AgentProviderConfig = {
+  /**
+   * Optional custom provider to use instead of Promptfoo's remote SimulatedUser.
+   * Can be a provider string (e.g. "openai:gpt-4o", "ollama:chat:llama3") or ProviderOptions object.
+   */
+  userProvider?: string | ProviderOptions;
+  instructions?: string;
+  maxTurns?: number;
+  stateful?: boolean;
+  /**
+   * Pre-defined conversation history to start from.
+   * Can be an array of Message objects or a file:// path to JSON/YAML.
+   * Useful for testing specific conversation states or reproducing bugs.
+   */
+  initialMessages?: Message[] | string;
+};
+
 type AgentProviderOptions = ProviderOptions & {
-  config?: {
-    userProvider?: ProviderOptions;
-    instructions?: string;
-    maxTurns?: number;
-    stateful?: boolean;
-    /**
-     * Pre-defined conversation history to start from.
-     * Can be an array of Message objects or a file:// path to JSON/YAML.
-     * Useful for testing specific conversation states or reproducing bugs.
-     */
-    initialMessages?: Message[] | string;
-  };
+  config?: AgentProviderConfig;
 };
 
 /**
@@ -46,6 +82,8 @@ export class SimulatedUser implements ApiProvider {
   private readonly rawInstructions: string;
   private readonly stateful: boolean;
   private readonly configInitialMessages?: Message[] | string;
+  private readonly userProviderConfig?: string | ProviderOptions;
+  private resolvedUserProvider?: ApiProvider;
 
   /**
    * Because the SimulatedUser is inherited by the RedteamMischievousUserProvider, and different
@@ -59,6 +97,7 @@ export class SimulatedUser implements ApiProvider {
     this.rawInstructions = config.instructions || '{{instructions}}';
     this.stateful = config.stateful ?? false;
     this.configInitialMessages = config.initialMessages;
+    this.userProviderConfig = config.userProvider;
   }
 
   id() {
@@ -178,7 +217,7 @@ export class SimulatedUser implements ApiProvider {
 
   private async sendMessageToUser(
     messages: Message[],
-    userProvider: PromptfooSimulatedUserProvider,
+    userProvider: ApiProvider,
   ): Promise<{ messages: Message[]; tokenUsage?: TokenUsage; error?: string }> {
     logger.debug('[SimulatedUser] Sending message to simulated user provider');
 
@@ -261,7 +300,21 @@ export class SimulatedUser implements ApiProvider {
 
     const instructions = getNunjucksEngine().renderString(this.rawInstructions, context?.vars);
 
-    const userProvider = new PromptfooSimulatedUserProvider({ instructions }, this.taskId);
+    let userProvider: ApiProvider;
+    if (this.userProviderConfig) {
+      if (!this.resolvedUserProvider) {
+        const { loadApiProvider } = await import('./index');
+        const providerPath =
+          typeof this.userProviderConfig === 'string'
+            ? this.userProviderConfig
+            : this.userProviderConfig.id || '';
+        this.resolvedUserProvider = await loadApiProvider(providerPath);
+      }
+      userProvider = new LocalSimulatedUserProvider(this.resolvedUserProvider, instructions);
+      logger.debug(`[SimulatedUser] Using local user provider: ${this.resolvedUserProvider.id()}`);
+    } else {
+      userProvider = new PromptfooSimulatedUserProvider({ instructions }, this.taskId);
+    }
 
     logger.debug(`[SimulatedUser] Formatted user instructions: ${instructions}`);
 

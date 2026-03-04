@@ -18,6 +18,8 @@ import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import { runDbMigrations } from '../migrate';
 import Eval, { getEvalSummaries } from '../models/eval';
+import { DEFAULT_NUM_TESTS_PER_PLUGIN } from '../redteam/constants';
+import { synthesize as synthesizeRedteam } from '../redteam/index';
 import { getRemoteHealthUrl } from '../redteam/remoteGeneration';
 import { createShareableUrl, determineShareDomain, stripAuthFromUrl } from '../share';
 import telemetry, { TelemetryEventSchema } from '../telemetry';
@@ -253,13 +255,118 @@ export function createApp() {
   });
 
   app.post('/api/dataset/generate', async (req: Request, res: Response): Promise<void> => {
-    const testSuite: TestSuite = {
-      prompts: req.body.prompts as Prompt[],
-      tests: req.body.tests as TestCase[],
-      providers: [],
-    };
-    const results = await synthesizeFromTestSuite(testSuite, {});
-    res.json({ results });
+    const savedEnv: Record<string, string | undefined> = {};
+    try {
+      const { prompts, tests, provider, instructions, numPersonas, numTestCasesPerPersona, env } =
+        req.body;
+
+      // Temporarily inject API keys into process.env so providers can find them
+      if (env && typeof env === 'object') {
+        for (const [key, value] of Object.entries(env as Record<string, string>)) {
+          if (value) {
+            savedEnv[key] = process.env[key];
+            process.env[key] = value;
+          }
+        }
+      }
+
+      const testSuite: TestSuite = {
+        prompts: (prompts as Prompt[]) || [],
+        tests: (tests as TestCase[]) || [],
+        providers: [],
+      };
+      const results = await synthesizeFromTestSuite(testSuite, {
+        provider: provider as string | undefined,
+        instructions: instructions as string | undefined,
+        numPersonas: numPersonas ? Number(numPersonas) : undefined,
+        numTestCasesPerPersona: numTestCasesPerPersona ? Number(numTestCasesPerPersona) : undefined,
+      });
+      res.json({ results });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error(`Failed to generate dataset: ${message}`);
+      res.status(500).json({ error: message });
+    } finally {
+      // Restore original env values
+      for (const [key, originalValue] of Object.entries(savedEnv)) {
+        if (originalValue === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = originalValue;
+        }
+      }
+    }
+  });
+
+  app.post('/api/dataset/generate-redteam', async (req: Request, res: Response): Promise<void> => {
+    const savedEnv: Record<string, string | undefined> = {};
+    try {
+      const { plugins, strategies, purpose, injectVar, provider, numTests, env } = req.body;
+
+      if (!plugins || !Array.isArray(plugins) || plugins.length === 0) {
+        res.status(400).json({ error: 'At least one plugin is required' });
+        return;
+      }
+
+      if (env && typeof env === 'object') {
+        for (const [key, value] of Object.entries(env as Record<string, string>)) {
+          if (value) {
+            savedEnv[key] = process.env[key];
+            process.env[key] = value;
+          }
+        }
+      }
+
+      const perPluginTests = numTests || DEFAULT_NUM_TESTS_PER_PLUGIN;
+      const pluginObjects = plugins.map((p: any) => ({
+        id: typeof p === 'string' ? p : p.id,
+        numTests: (typeof p === 'object' && p.numTests) || perPluginTests,
+        ...(typeof p === 'object' && p.config ? { config: p.config } : {}),
+      }));
+
+      const strategyObjects = (strategies || [{ id: 'basic' }]).map((s: any) => ({
+        id: typeof s === 'string' ? s : s.id,
+        ...(typeof s === 'object' && s.config ? { config: s.config } : {}),
+      }));
+
+      const result = await synthesizeRedteam({
+        plugins: pluginObjects,
+        strategies: strategyObjects,
+        prompts: ['{{prompt}}'],
+        purpose: purpose || 'general AI assistant',
+        injectVar: injectVar || 'prompt',
+        provider: provider || undefined,
+        numTests: perPluginTests,
+        targetIds: [],
+        showProgressBar: false,
+      });
+
+      const testCases = result.testCases.map((tc) => ({
+        vars: tc.vars || {},
+        assert: tc.assert || [],
+        metadata: tc.metadata || {},
+      }));
+
+      res.json({
+        results: testCases,
+        purpose: result.purpose,
+        entities: result.entities,
+        totalCount: testCases.length,
+        failedPlugins: result.failedPlugins,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error(`Failed to generate red team dataset: ${message}`);
+      res.status(500).json({ error: message });
+    } finally {
+      for (const [key, originalValue] of Object.entries(savedEnv)) {
+        if (originalValue === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = originalValue;
+        }
+      }
+    }
   });
 
   app.use('/api/eval', evalRouter);

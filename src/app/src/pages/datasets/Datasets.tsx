@@ -3,11 +3,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { DataTable } from '@app/components/data-table';
 import { PageContainer } from '@app/components/layout/PageContainer';
 import { PageHeader } from '@app/components/layout/PageHeader';
+import { Button } from '@app/components/ui/button';
 import { Card } from '@app/components/ui/card';
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { formatDataGridDate } from '@app/utils/date';
+import { Plus } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import DatasetDialog from './DatasetDialog';
+import DatasetGenerationDialog from './DatasetGenerationDialog';
 import type { TestCase, TestCasesWithMetadata } from '@promptfoo/types';
 import type { ColumnDef } from '@tanstack/react-table';
 
@@ -36,6 +39,7 @@ export default function Datasets({ data, isLoading, error }: DatasetsProps) {
     open: false,
     selectedIndex: 0,
   });
+  const [generateDialogOpen, setGenerateDialogOpen] = useState(false);
   const hasShownPopup = useRef(false);
 
   const handleClickOpen = (index: number) => {
@@ -154,11 +158,17 @@ export default function Datasets({ data, isLoading, error }: DatasetsProps) {
   return (
     <PageContainer className="fixed top-14 left-0 right-0 bottom-0 flex flex-col overflow-hidden min-h-0">
       <PageHeader>
-        <div className="container max-w-7xl mx-auto p-6">
-          <h1 className="text-2xl font-semibold">Datasets</h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Manage test datasets and track their evaluation history
-          </p>
+        <div className="container max-w-7xl mx-auto p-6 flex items-start justify-between">
+          <div>
+            <h1 className="text-2xl font-semibold">Datasets</h1>
+            <p className="text-sm text-muted-foreground mt-1">
+              Manage test datasets and track their evaluation history
+            </p>
+          </div>
+          <Button onClick={() => setGenerateDialogOpen(true)}>
+            <Plus className="h-4 w-4 mr-2" />
+            Generate Dataset
+          </Button>
         </div>
       </PageHeader>
       <div className="flex-1 min-h-0 flex flex-col p-6">
@@ -185,6 +195,10 @@ export default function Datasets({ data, isLoading, error }: DatasetsProps) {
             testCase={data[dialogState.selectedIndex]}
           />
         )}
+      <DatasetGenerationDialog
+        open={generateDialogOpen}
+        onClose={() => setGenerateDialogOpen(false)}
+      />
     </PageContainer>
   );
 }

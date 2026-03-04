@@ -20,6 +20,10 @@ interface SynthesizeOptions {
   tests: TestCase[];
 }
 
+function stripMarkdownCodeBlocks(text: string): string {
+  return text.replace(/```(?:json|JSON)?\s*\n?([\s\S]*?)```/g, '$1').trim();
+}
+
 export function generatePersonasPrompt(prompts: string[], numPersonas: number): string {
   const promptsString = dedent`<Prompts>
     ${prompts.map((prompt) => `<Prompt>\n${prompt}\n</Prompt>`).join('\n')}
@@ -30,7 +34,12 @@ export function generatePersonasPrompt(prompts: string[], numPersonas: number): 
 
     ${promptsString}
 
-    List up to ${numPersonas} user personas that would send ${prompts.length > 1 ? 'these prompts' : 'this prompt'}. Your response should be JSON of the form {personas: string[]}`;
+    List up to ${numPersonas} user personas that would send ${prompts.length > 1 ? 'these prompts' : 'this prompt'}.
+
+    You MUST respond with ONLY a JSON object, no other text. The format must be exactly:
+    {"personas": ["persona 1 description", "persona 2 description", ...]}
+
+    Do not include any explanation, markdown formatting, or code fences. Output raw JSON only.`;
 }
 
 export function testCasesPrompt(
@@ -84,11 +93,12 @@ export function testCasesPrompt(
 
   You are a tester, so try to think of ${numTestCasesPerPersona} sets of values that would be interesting or unusual to test.${instructions ? ` ${instructions}` : ''}
 
-  Your response should contain a JSON map of variable names to values, of the form {vars: {${Array.from(
-    variables,
-  )
-    .map((varName) => `${varName}: string`)
-    .join(', ')}}[]}`;
+  You MUST respond with ONLY a JSON object, no other text. The format must be exactly:
+  {"vars": [${Array.from(variables)
+    .map((varName) => `{"${varName}": "value"}`)
+    .join(', ')}, ...]}
+
+  Do not include any explanation, markdown formatting, or code fences. Output raw JSON only.`;
 }
 
 export async function synthesize({
@@ -136,14 +146,25 @@ export async function synthesize({
   logger.debug(`Generated personas prompt:\n${personasPrompt}`);
   const resp = await providerModel.callApi(personasPrompt);
   logger.debug(`Received personas response:\n${resp.output}`);
-  invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
+  if (resp.error) {
+    throw new Error(`Provider returned an error: ${resp.error}`);
+  }
+  invariant(typeof resp.output !== 'undefined', 'Provider returned no output');
   const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
-  const respObjects = extractJsonObjects(output);
-  invariant(
-    respObjects.length >= 1,
-    `Expected at least one JSON object in the response for personas, got ${respObjects.length}`,
-  );
+  const cleanedOutput = stripMarkdownCodeBlocks(output);
+  const respObjects = extractJsonObjects(cleanedOutput);
+  if (respObjects.length < 1) {
+    const preview = output.length > 500 ? output.slice(0, 500) + '...' : output;
+    throw new Error(
+      `The model did not return valid JSON for personas. Make sure your model supports structured JSON output.\n\nModel response preview:\n${preview}`,
+    );
+  }
   const personas = (respObjects[0] as { personas: string[] }).personas;
+  if (!Array.isArray(personas) || personas.length === 0) {
+    throw new Error(
+      'The model returned JSON but it did not contain a valid "personas" array. Expected format: {"personas": ["persona1", "persona2", ...]}',
+    );
+  }
   logger.debug(
     `Generated ${personas.length} persona${personas.length === 1 ? '' : 's'}:\n${personas.map((p) => `  - ${p}`).join('\n')}`,
   );
@@ -190,12 +211,26 @@ export async function synthesize({
     const personaResponse = await providerModel.callApi(personaPrompt);
     logger.debug(`Received persona response:\n${personaResponse.output}`);
 
-    const personaResponseObjects = extractJsonObjects(personaResponse.output as string);
+    if (personaResponse.error) {
+      throw new Error(
+        `Provider returned an error for persona "${persona}": ${personaResponse.error}`,
+      );
+    }
 
-    invariant(
-      personaResponseObjects.length >= 1,
-      `Expected at least one JSON object in the response for persona ${persona}, got ${personaResponseObjects.length}`,
-    );
+    const personaOutput =
+      typeof personaResponse.output === 'string'
+        ? personaResponse.output
+        : JSON.stringify(personaResponse.output);
+    const cleanedPersonaOutput = stripMarkdownCodeBlocks(personaOutput);
+    const personaResponseObjects = extractJsonObjects(cleanedPersonaOutput);
+
+    if (personaResponseObjects.length < 1) {
+      const preview =
+        personaOutput.length > 500 ? personaOutput.slice(0, 500) + '...' : personaOutput;
+      throw new Error(
+        `The model did not return valid JSON for persona "${persona}". Model response preview:\n${preview}`,
+      );
+    }
     const parsed = personaResponseObjects[0] as { vars: VarMapping[] };
     logger.debug(`Received ${parsed.vars?.length} test cases`);
     if (progressBar) {
